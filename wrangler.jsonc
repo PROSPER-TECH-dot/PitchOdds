@@ -7,5 +7,13 @@
     "directory": "./public",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application"
-  }
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "pitchodds-db",
+      "database_id": "cf043f63-678b-4acb-acc9-2d8f5e998388",
+      "migrations_dir": "migrations"
+    }
+  ]
 }
