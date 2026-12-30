@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#ffffff"><meta name="description" content="Football match insights and statistical predictions from PitchOdds.">
+<title>PitchOdds | Football predictions</title><link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main class="wrap">
+<section id="auth" class="auth">
+<div class="logo">⚽ PitchOdds</div><h1 id="authTitle">Create your account</h1><p class="sub">Football predictions from real results.</p>
+<div class="authbox"><form id="form"><input id="name" placeholder="Full name" autocomplete="name"><input id="email" type="email" placeholder="Email" autocomplete="email" required><input id="pass" type="password" placeholder="Password (8 characters or more)" minlength="8" autocomplete="new-password" required>
+<label class="terms" id="terms"><input type="checkbox" id="accept" required><span>I accept the <a href="#" id="termsLink">terms and conditions</a>.</span></label><button class="main" id="go">Create account</button></form>
+<p id="msg" role="status" aria-live="polite"></p><p class="switch"><span id="ask">Already have an account?</span> <button id="swap" type="button">Log in</button></p>
+<p id="termsText" hidden>Predictions are statistical estimates, not guarantees or betting advice. You must be 18 or older.</p></div>
+<button class="link" id="skip" type="button">Preview without an account</button>
+</section>
+<div id="app" hidden>
+<header class="apphead"><div class="logo">⚽ PitchOdds</div><button class="account-shortcut" id="accountShortcut" type="button">Account</button></header>
+<section id="home"><h1>What’s your pick?</h1><p class="sub">Choose a market to explore football.</p><div class="grid" id="markets"></div><section class="panel intro"><h2>How predictions work</h2><p>Estimates are calculated from completed league matches using a goals model. They are not guarantees or betting advice.</p></section></section>
+<section id="matches" hidden><div class="pagehead"><button class="link back" id="backHome" type="button">← Markets</button><h1 id="title">Match winner</h1><p class="sub">Select a match for a deeper statistical breakdown.</p></div><nav id="leagues" aria-label="Competitions"></nav><div class="seg" id="when"></div><p id="note" role="status"></p><section id="list"></section></section>
+<section id="detail" hidden><button class="link back" id="backMatches" type="button">← Matches</button><div id="detailContent"></div></section>
+<section id="me" hidden><h1>Account</h1><div class="panel" id="who"></div><button class="main" id="out" type="button">Log out</button></section>
+<footer>Percentages are estimates, not guarantees. 18+ only if you bet. Stake only what you can afford to lose. Data: football-data.org.</footer>
+</div>
+</main>
+<nav id="bar" hidden aria-label="Main navigation"><button data-tab="home" aria-pressed="true"><span>⌂</span>Markets</button><button data-tab="me" aria-pressed="false"><span>♙</span>Account</button></nav>
+<script src="/app.js" defer></script>
+</body></html>
