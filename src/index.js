@@ -1,93 +1,59 @@
-const LEAGUES = new Set(["PL","PD","SA","BL1","FL1","CL","DED","PPL","ELC","BSA"]);
-const COOKIE = "pitchodds_session";
-const json = (data, status = 200, headers = {}) => new Response(JSON.stringify(data), {
-  status, headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", ...headers }
+const LEAGUES=new Set(["PL","PD","SA","BL1","FL1","CL","DED","PPL","ELC","BSA"]),COOKIE="pitchodds_session";
+const json=(data,status=200,headers={})=>new Response(JSON.stringify(data),{status,headers:{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store",...headers}});
+const hex=b=>Array.from(new Uint8Array(b),x=>x.toString(16).padStart(2,"0")).join(""),randomHex=n=>hex(crypto.getRandomValues(new Uint8Array(n)));
+const sha256=async s=>hex(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(s)));
+const passwordHash=async(password,salt)=>{const key=await crypto.subtle.importKey("raw",new TextEncoder().encode(password),"PBKDF2",false,["deriveBits"]);const bits=await crypto.subtle.deriveBits({name:"PBKDF2",salt:Uint8Array.from(salt.match(/../g),x=>parseInt(x,16)),iterations:100000,hash:"SHA-256"},key,256);return hex(bits);};
+const tokenFrom=r=>{const v=(r.headers.get("Cookie")||"").split(";").map(x=>x.trim()).find(x=>x.startsWith(COOKIE+"="));return v?decodeURIComponent(v.slice(COOKIE.length+1)):"";};
+const cookie=(t,a=2592000)=>COOKIE+"="+encodeURIComponent(t)+"; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age="+a,safeUser=r=>({id:r.id,name:r.name,email:r.email}),newId=()=>randomHex(16);
+async function auth(request,env,url){
+ if(!env.DB)return json({error:"D1 is not connected. Bind your PitchOdds database as DB."},503);
+ const path=url.pathname,method=request.method;
+ if(path==="/api/auth/me"&&method==="GET"){const t=tokenFrom(request);if(!t)return json({user:null});const row=await env.DB.prepare("SELECT u.id,u.name,u.email FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>?").bind(await sha256(t),Date.now()).first();return json({user:row?{...safeUser(row),isAdmin:row.email.toLowerCase()===ADMIN_EMAIL}:null});}
+ if(path==="/api/auth/logout"&&method==="POST"){const t=tokenFrom(request);if(t)await env.DB.prepare("DELETE FROM sessions WHERE token_hash=?").bind(await sha256(t)).run();return json({ok:true},200,{"Set-Cookie":cookie("",0)});}
+ if((path==="/api/auth/register"||path==="/api/auth/login")&&method==="POST"){
+  let b;try{b=await request.json();}catch{return json({error:"Invalid form details."},400);}
+  const email=String(b.email||"").trim().toLowerCase(),password=String(b.password||"");
+  if(email.length>254 || email.trim()!==email || email.includes(" ") || email.indexOf("@")<1 || email.indexOf("@")!==email.lastIndexOf("@") || email.indexOf(".",email.indexOf("@")+2)<0 || email.endsWith("."))return json({error:"Enter a valid email address."},400);
+  if(password.length<8||password.length>200)return json({error:"Password must be at least 8 characters."},400);
+  let user;
+  if(path.endsWith("/register")){const name=String(b.name||"").trim().slice(0,80);if(name.length<2)return json({error:"Enter your full name."},400);const salt=randomHex(16),hash=await passwordHash(password,salt),id=newId();try{await env.DB.prepare("INSERT INTO users (id,name,email,password_hash,password_salt,created_at) VALUES (?,?,?,?,?,?)").bind(id,name,email,hash,salt,Date.now()).run();}catch(e){if(String(e).toLowerCase().includes("unique"))return json({error:"An account with this email already exists. Please log in."},409);throw e;}user={id,name,email};}
+  else{const row=await env.DB.prepare("SELECT id,name,email,password_hash,password_salt,status FROM users WHERE email=?").bind(email).first();if(!row||await passwordHash(password,row.password_salt)!==row.password_hash)return json({error:"Email or password is incorrect."},401);if(row.status&&row.status!=="active")return json({error:row.status==="banned"?"This account has been banned. Contact support.":"This account is frozen. Contact support."},403);user=safeUser(row);}
+  const token=randomHex(32),now=Date.now();await env.DB.prepare("UPDATE users SET last_seen_at=? WHERE id=?").bind(now,user.id).run();await env.DB.prepare("INSERT INTO activity(id,user_id,event,created_at) VALUES(?,?,?,?)").bind(newId(),user.id,"Signed in",now).run();await env.DB.prepare("INSERT INTO sessions (id,user_id,token_hash,expires_at,created_at) VALUES (?,?,?,?,?)").bind(newId(),user.id,await sha256(token),now+2592000000,now).run();return json({user},200,{"Set-Cookie":cookie(token)});
+ }
+ return json({error:"Not found."},404);
+}
+async function matches(request,env,url){if(request.method!=="GET")return json({error:"Method not allowed."},405,{Allow:"GET"});const league=String(url.searchParams.get("league")||"PL").toUpperCase();if(!LEAGUES.has(league))return json({error:"Unsupported competition."},400);if(!env.FOOTBALL_DATA_TOKEN)return json({error:"Add FOOTBALL_DATA_TOKEN under Cloudflare Worker Settings → Variables and Secrets."},503);try{const r=await fetch("https://api.football-data.org/v4/competitions/"+league+"/matches",{headers:{"X-Auth-Token":env.FOOTBALL_DATA_TOKEN,Accept:"application/json"},cf:{cacheTtl:60,cacheEverything:true}}),b=await r.json().catch(()=>({}));if(!r.ok)return json({error:b.message||("football-data.org returned "+r.status)},r.status===429?429:r.status===403?403:502);return json({matches:Array.isArray(b.matches)?b.matches:[]},200,{"Cache-Control":"public, max-age=60, s-maxage=60"});}catch{return json({error:"Could not reach football-data.org. Please try again."},502);}}
+const fieldEnhancements=`<style>
+.authbox .field-shell{position:relative;width:100%;margin:0 0 11px}
+.authbox .field-shell input:not([type=checkbox]){margin:0!important;width:100%;padding-left:48px!important;padding-right:48px!important;border:1.5px solid #cdd9ec!important;outline:none!important;box-shadow:none!important;transition:border-color .15s,box-shadow .15s}
+.authbox .field-shell input:not([type=checkbox]):focus,.authbox .field-shell input:not([type=checkbox]):focus-visible{border-color:#2563eb!important;outline:none!important;box-shadow:0 0 0 3px rgba(37,99,235,.14)!important}
+.authbox .field-icon{position:absolute;left:15px;top:50%;transform:translateY(-50%);width:19px;height:19px;color:#718096;display:grid;place-items:center;pointer-events:none}
+.authbox .field-icon svg{width:19px;height:19px;fill:currentColor}
+.authbox .password-eye{position:absolute;right:10px;top:50%;transform:translateY(-50%);width:34px;height:34px;border:0;background:transparent;color:#718096;border-radius:7px;display:grid;place-items:center;padding:0}
+.authbox .password-eye:focus,.authbox .password-eye:focus-visible{outline:none;box-shadow:0 0 0 2px rgba(37,99,235,.22)}
+.authbox .password-eye svg{width:20px;height:20px;fill:currentColor}
+.authbox input:focus{outline:none!important}
+</style>
+<script>
+document.addEventListener('DOMContentLoaded',()=>{const icons={name:'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 12a5 5 0 1 0 0-10 5 5 0 0 0 0 10Zm0 2c-4.42 0-8 2.24-8 5v2h16v-2c0-2.76-3.58-5-8-5Z"/></svg>',email:'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 5.5A2.5 2.5 0 0 1 4.5 3h15A2.5 2.5 0 0 1 22 5.5v13a2.5 2.5 0 0 1-2.5 2.5h-15A2.5 2.5 0 0 1 2 18.5v-13Zm2 .2v.5l8 5.4 8-5.4v-.5a.5.5 0 0 0-.5-.5h-15a.5.5 0 0 0-.5.5Zm16 2.9-7.44 5.02a1 1 0 0 1-1.12 0L4 8.6v9.9a.5.5 0 0 0 .5.5h15a.5.5 0 0 0 .5-.5V8.6Z"/></svg>',pass:'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 9V7a5 5 0 0 0-10 0v2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-9a2 2 0 0 0-2-2h-2ZM9 7a3 3 0 1 1 6 0v2H9V7Zm3 11a2 2 0 1 1 1-3.73V16a1 1 0 0 1-2 0v-1.73A2 2 0 0 1 12 18Z"/></svg>'};
+const eyeOn='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5c-5.2 0-9.4 4.1-11 7 1.6 2.9 5.8 7 11 7s9.4-4.1 11-7c-1.6-2.9-5.8-7-11-7Zm0 12a5 5 0 1 1 0-10 5 5 0 0 1 0 10Zm0-2.2a2.8 2.8 0 1 0 0-5.6 2.8 2.8 0 0 0 0 5.6Z"/></svg>';
+const eyeOff='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3.3 2 18.7 18.7-1.4 1.4-3.1-3.1A12.8 12.8 0 0 1 12 20C6.8 20 2.6 15.9 1 13c.8-1.5 2.3-3.3 4.3-4.7L1.9 3.4 3.3 2ZM12 6c5.2 0 9.4 4.1 11 7-.7 1.3-1.8 2.7-3.3 3.9l-3-3A5 5 0 0 0 9 8.2L7.3 6.5A12.4 12.4 0 0 1 12 6Zm-2.7 6.1 3.6 3.6a2.8 2.8 0 0 1-3.6-3.6Z"/></svg>';
+document.querySelectorAll('.authbox input:not([type=checkbox])').forEach(input=>{if(input.closest('.field-shell'))return;const shell=document.createElement('div');shell.className='field-shell';input.parentNode.insertBefore(shell,input);shell.appendChild(input);const icon=document.createElement('span');icon.className='field-icon';icon.innerHTML=icons[input.id]||icons.email;shell.appendChild(icon);if(input.id==='pass'){const btn=document.createElement('button');btn.type='button';btn.className='password-eye';btn.setAttribute('aria-label','Show password');btn.setAttribute('aria-pressed','false');btn.innerHTML=eyeOn;btn.addEventListener('click',()=>{const visible=input.type==='password';input.type=visible?'text':'password';btn.innerHTML=visible?eyeOff:eyeOn;btn.setAttribute('aria-label',visible?'Hide password':'Show password');btn.setAttribute('aria-pressed',String(visible));input.focus({preventScroll:true});});shell.appendChild(btn);}});
 });
-const hex = (bytes) => Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2,"0")).join("");
-const randomHex = (n) => hex(crypto.getRandomValues(new Uint8Array(n)));
-const sha256 = async (s) => hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)));
-const passwordHash = async (password, salt) => {
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"]);
-  const bits = await crypto.subtle.deriveBits({name:"PBKDF2",salt:Uint8Array.from(salt.match(/../g),x=>parseInt(x,16)),iterations:310000,hash:"SHA-256"},key,256);
-  return hex(bits);
-};
-const tokenFrom = (request) => {
-  const item = (request.headers.get("Cookie") || "").split(";").map(x=>x.trim()).find(x=>x.startsWith(COOKIE+"="));
-  return item ? decodeURIComponent(item.slice(COOKIE.length+1)) : "";
-};
-const cookie = (token, age=2592000) => COOKIE+"="+encodeURIComponent(token)+"; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age="+age;
-const safeUser = row => ({id:row.id,name:row.name,email:row.email});
-const newId = () => randomHex(16);
-
-async function auth(request, env, url) {
-  if (!env.DB) return json({error:"D1 is not connected. Bind your PitchOdds database as DB."},503);
-  const method=request.method, path=url.pathname;
-  if (path==="/api/auth/me" && method==="GET") {
-    const token=tokenFrom(request);
-    if (!token) return json({user:null});
-    const row=await env.DB.prepare("SELECT u.id,u.name,u.email FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>?").bind(await sha256(token),Date.now()).first();
-    return json({user:row?safeUser(row):null});
-  }
-  if (path==="/api/auth/logout" && method==="POST") {
-    const token=tokenFrom(request);
-    if (token) await env.DB.prepare("DELETE FROM sessions WHERE token_hash=?").bind(await sha256(token)).run();
-    return json({ok:true},200,{"Set-Cookie":cookie("",0)});
-  }
-  if ((path==="/api/auth/register" || path==="/api/auth/login") && method==="POST") {
-    let body; try { body=await request.json(); } catch { return json({error:"Invalid form details."},400); }
-    const email=String(body.email||"").trim().toLowerCase(), password=String(body.password||"");
-    if (!/^\S+@\S+\.\S+$/.test(email)) return json({error:"Enter a valid email address."},400);
-    if (password.length<8 || password.length>200) return json({error:"Password must be at least 8 characters."},400);
-    let user;
-    if (path.endsWith("/register")) {
-      const name=String(body.name||"").trim().slice(0,80);
-      if (name.length<2) return json({error:"Enter your full name."},400);
-      const salt=randomHex(16), hash=await passwordHash(password,salt), id=newId();
-      try {
-        await env.DB.prepare("INSERT INTO users (id,name,email,password_hash,password_salt,created_at) VALUES (?,?,?,?,?,?)").bind(id,name,email,hash,salt,Date.now()).run();
-      } catch (e) {
-        if (String(e).toLowerCase().includes("unique")) return json({error:"An account with this email already exists. Please log in."},409);
-        throw e;
-      }
-      user={id,name,email};
-    } else {
-      const row=await env.DB.prepare("SELECT id,name,email,password_hash,password_salt FROM users WHERE email=?").bind(email).first();
-      if (!row || await passwordHash(password,row.password_salt)!==row.password_hash) return json({error:"Email or password is incorrect."},401);
-      user=safeUser(row);
-    }
-    const token=randomHex(32), now=Date.now();
-    await env.DB.prepare("INSERT INTO sessions (id,user_id,token_hash,expires_at,created_at) VALUES (?,?,?,?,?)").bind(crypto.randomUUID(),user.id,await sha256(token),now+2592000000,now).run();
-    return json({user},200,{"Set-Cookie":cookie(token)});
-  }
-  return json({error:"Not found."},404);
+</script>`;
+const ADMIN_EMAIL="jejeofficial353@gmail.com";
+async function adminApi(request,env,url){
+ const token=tokenFrom(request);if(!token)return json({error:"Sign in first."},401);
+ const me=await env.DB.prepare("SELECT u.id,u.email,u.role FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>?").bind(await sha256(token),Date.now()).first();
+ if(!me||!(me.email.toLowerCase()===ADMIN_EMAIL||me.role==="admin"))return json({error:"Administrator access required."},403);
+ const p=url.pathname,m=request.method,now=Date.now(),day=Math.floor(now/86400000)*86400000;
+ if(p==="/api/admin/overview"&&m==="GET"){const [a,b,c,d,e,f]=await Promise.all([env.DB.prepare("SELECT COUNT(*) n FROM users").first(),env.DB.prepare("SELECT COUNT(*) n FROM users WHERE created_at>=?").bind(day).first(),env.DB.prepare("SELECT COUNT(*) n FROM users WHERE created_at>=? AND created_at<?").bind(day-86400000,day).first(),env.DB.prepare("SELECT COUNT(*) n FROM transactions WHERE status='successful'").first(),env.DB.prepare("SELECT COALESCE(SUM(amount),0) n FROM transactions WHERE type='deposit' AND status='successful'").first(),env.DB.prepare("SELECT date(created_at/1000,'unixepoch') day,COUNT(*) users FROM users WHERE created_at>=? GROUP BY day ORDER BY day").bind(now-13*86400000).all()]);const active=await env.DB.prepare("SELECT u.id,u.name,u.email,COUNT(DISTINCT a.id) activity,COUNT(DISTINCT CASE WHEN p.outcome='won' THEN p.id END) wins FROM users u LEFT JOIN activity a ON a.user_id=u.id LEFT JOIN predictions p ON p.user_id=u.id GROUP BY u.id ORDER BY activity DESC,wins DESC LIMIT 8").all();return json({totalUsers:a.n,joinedToday:b.n,joinedYesterday:c.n,totalTransactions:d.n,totalDeposits:e.n,series:f.results||[],active:active.results||[]});}
+ if(p==="/api/admin/users"&&m==="GET"){const q=url.searchParams.get("q")||"",x=await env.DB.prepare("SELECT id,name,email,role,status,balance,created_at,last_seen_at FROM users WHERE name LIKE ? OR email LIKE ? ORDER BY created_at DESC LIMIT 200").bind("%"+q+"%","%"+q+"%").all();return json({users:x.results||[]});}
+ let z=p.match(/^\/api\/admin\/users\/([^/]+)$/);if(z&&m==="GET"){const id=z[1],u=await env.DB.prepare("SELECT id,name,email,role,status,balance,created_at,last_seen_at FROM users WHERE id=?").bind(id).first();if(!u)return json({error:"User not found."},404);const [t,pr,ac]=await Promise.all([env.DB.prepare("SELECT type,amount,status,reference,created_at FROM transactions WHERE user_id=? ORDER BY created_at DESC LIMIT 30").bind(id).all(),env.DB.prepare("SELECT home_team,away_team,selection,probability,outcome,actual_score FROM predictions WHERE user_id=? ORDER BY created_at DESC LIMIT 30").bind(id).all(),env.DB.prepare("SELECT event,created_at FROM activity WHERE user_id=? ORDER BY created_at DESC LIMIT 30").bind(id).all()]);return json({user:u,transactions:t.results||[],predictions:pr.results||[],activity:ac.results||[]});}
+ z=p.match(/^\/api\/admin\/users\/([^/]+)\/(status|credit|reset-password)$/);if(z&&m==="POST"){const id=z[1],action=z[2],b=await request.json(),u=await env.DB.prepare("SELECT email FROM users WHERE id=?").bind(id).first();if(!u)return json({error:"User not found."},404);if(u.email.toLowerCase()===ADMIN_EMAIL&&action==="status"&&b.status!=="active")return json({error:"Primary admin cannot be disabled."},400);if(action==="status"){if(!["active","frozen","banned"].includes(b.status))return json({error:"Invalid status."},400);await env.DB.prepare("UPDATE users SET status=? WHERE id=?").bind(b.status,id).run();if(b.status!=="active")await env.DB.prepare("DELETE FROM sessions WHERE user_id=?").bind(id).run();return json({ok:true});}if(action==="credit"){const amount=Number(b.amount);if(!Number.isSafeInteger(amount)||amount<1||amount>100000000)return json({error:"Enter a valid positive whole-number amount."},400);const ref="ADMIN-"+randomHex(6).toUpperCase();await env.DB.batch([env.DB.prepare("UPDATE users SET balance=balance+? WHERE id=?").bind(amount,id),env.DB.prepare("INSERT INTO transactions(id,user_id,type,amount,status,reference,created_at) VALUES(?,?,'credit',?,'successful',?,?)").bind(newId(),id,amount,ref,now)]);return json({ok:true,reference:ref});}const temp=randomHex(9),salt=randomHex(16),hash=await passwordHash(temp,salt);await env.DB.prepare("UPDATE users SET password_hash=?,password_salt=? WHERE id=?").bind(hash,salt,id).run();await env.DB.prepare("DELETE FROM sessions WHERE user_id=?").bind(id).run();return json({ok:true,temporaryPassword:temp});}
+ if(p==="/api/admin/predictions"&&m==="GET"){const outcome=url.searchParams.get("outcome");if(!["won","lost"].includes(outcome))return json({error:"Invalid outcome."},400);const x=await env.DB.prepare("SELECT p.*,u.name FROM predictions p JOIN users u ON u.id=p.user_id WHERE p.outcome=? ORDER BY p.kickoff DESC LIMIT 200").bind(outcome).all();return json({predictions:x.results||[]});}
+ if(p==="/api/admin/settings"&&m==="GET"){const x=await env.DB.prepare("SELECT key,value FROM app_settings").all();return json({settings:Object.fromEntries((x.results||[]).map(v=>[v.key,v.value]))});}
+ if(p==="/api/admin/settings"&&m==="POST"){const b=await request.json();for(const k of ["site_name","support_email","maintenance_mode","registration_enabled"])if(b[k]!==undefined)await env.DB.prepare("INSERT INTO app_settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at").bind(k,String(b[k]).slice(0,160),now).run();return json({ok:true});}
+ return json({error:"Admin endpoint not found."},404);
 }
-
-async function matches(request, env, url) {
-  if (request.method!=="GET") return json({error:"Method not allowed."},405,{Allow:"GET"});
-  const league=String(url.searchParams.get("league")||"PL").toUpperCase();
-  if (!LEAGUES.has(league)) return json({error:"Unsupported competition."},400);
-  if (!env.FOOTBALL_DATA_TOKEN) return json({error:"Add FOOTBALL_DATA_TOKEN under Cloudflare Worker Settings → Variables and Secrets."},503);
-  try {
-    const response=await fetch("https://api.football-data.org/v4/competitions/"+league+"/matches",{headers:{"X-Auth-Token":env.FOOTBALL_DATA_TOKEN,Accept:"application/json"},cf:{cacheTtl:60,cacheEverything:true}});
-    const body=await response.json().catch(()=>({}));
-    if (!response.ok) return json({error:body.message||("football-data.org returned "+response.status)},response.status===429?429:response.status===403?403:502);
-    return json({matches:Array.isArray(body.matches)?body.matches:[]},200,{"Cache-Control":"public, max-age=60, s-maxage=60"});
-  } catch { return json({error:"Could not reach football-data.org. Please try again."},502); }
-}
-
-export default {
-  async fetch(request, env) {
-    const url=new URL(request.url);
-    try {
-      if (url.pathname==="/api/health") return json({ok:true,database:Boolean(env.DB),footballData:Boolean(env.FOOTBALL_DATA_TOKEN)});
-      if (url.pathname==="/api/matches") return await matches(request,env,url);
-      if (url.pathname.startsWith("/api/auth/")) return await auth(request,env,url);
-      if (url.pathname.startsWith("/api/")) return json({error:"Not found."},404);
-      if (env.ASSETS) return env.ASSETS.fetch(request);
-      return new Response("PitchOdds assets are not configured.",{status:503});
-    } catch (error) {
-      console.error("PitchOdds request failed:",error);
-      return json({error:"An unexpected server error occurred. Please try again."},500);
-    }
-  }
-};
+export default{async fetch(request,env){const url=new URL(request.url);try{if(url.pathname==="/api/health")return json({ok:true,database:Boolean(env.DB),footballData:Boolean(env.FOOTBALL_DATA_TOKEN)});if(url.pathname==="/api/matches")return await matches(request,env,url);if(url.pathname.startsWith("/api/auth/"))return await auth(request,env,url);if(url.pathname.startsWith("/api/admin/"))return await adminApi(request,env,url);if(url.pathname.startsWith("/api/"))return json({error:"Not found."},404);if(env.ASSETS){const response=await env.ASSETS.fetch(request);if(url.pathname==="/"&&response.ok&&(response.headers.get("content-type")||"").includes("text/html")){let html=await response.text();html=html.replace("</head>",fieldEnhancements+"</head>");const h=new Headers(response.headers);["content-length","content-encoding","etag","content-md5"].forEach(k=>h.delete(k));return new Response(html,{status:response.status,statusText:response.statusText,headers:h});}return response;}return new Response("PitchOdds assets are not configured.",{status:503});}catch(error){console.error("PitchOdds request failed:",error?.name,error?.message,error?.stack);return json({error:"The server could not complete this request. Please try again."},500);}}};
