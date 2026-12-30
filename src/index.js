@@ -17,6 +17,7 @@ const tokenFrom = (request) => {
 };
 const cookie = (token, age=2592000) => COOKIE+"="+encodeURIComponent(token)+"; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age="+age;
 const safeUser = row => ({id:row.id,name:row.name,email:row.email});
+const newId = () => randomHex(16);
 
 async function auth(request, env, url) {
   if (!env.DB) return json({error:"D1 is not connected. Bind your PitchOdds database as DB."},503);
@@ -41,7 +42,7 @@ async function auth(request, env, url) {
     if (path.endsWith("/register")) {
       const name=String(body.name||"").trim().slice(0,80);
       if (name.length<2) return json({error:"Enter your full name."},400);
-      const salt=randomHex(16), hash=await passwordHash(password,salt), id=crypto.randomUUID();
+      const salt=randomHex(16), hash=await passwordHash(password,salt), id=newId();
       try {
         await env.DB.prepare("INSERT INTO users (id,name,email,password_hash,password_salt,created_at) VALUES (?,?,?,?,?,?)").bind(id,name,email,hash,salt,Date.now()).run();
       } catch (e) {
